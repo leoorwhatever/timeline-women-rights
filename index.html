@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Таймлайн: права и безопасность женщин</title>
+<script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
+<style>
+  html, body { height: 100%; }
+  body { margin: 0; background: #0d1117; color: #e6edf3;
+         font-family: "Segoe UI", Arial, sans-serif; display: flex;
+         flex-direction: column; overflow: hidden; }
+  header { padding: 10px 16px; border-bottom: 1px solid #222a35; }
+  h1 { font-size: 18px; margin: 0 0 6px; }
+  #filters label { margin-right: 14px; font-size: 13px; cursor: pointer;
+                   white-space: nowrap; display: inline-block; }
+  .dot { display: inline-block; width: 10px; height: 10px;
+         border-radius: 50%; margin-right: 5px; }
+  #hint { font-size: 12px; color: #8b98a8; margin-top: 4px; }
+  #stage { flex: 1; position: relative; min-height: 0; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #panel { position: absolute; right: 16px; top: 16px; width: 360px;
+           max-width: calc(100% - 32px); max-height: calc(100% - 32px);
+           overflow: auto; background: #161b22; border: 1px solid #30363d;
+           border-radius: 8px; padding: 14px; display: none;
+           box-sizing: border-box; }
+  #panel .meta { font-size: 12px; color: #8b98a8; margin-bottom: 8px; }
+  #panel h2 { font-size: 16px; margin: 0 0 10px; }
+  #panel p { font-size: 14px; line-height: 1.45; margin: 0 0 12px; }
+  #panel a { color: #58a6ff; }
+  #close { position: absolute; right: 10px; top: 6px; cursor: pointer;
+           background: none; border: none; color: #8b98a8; font-size: 20px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Права и безопасность женщин: интерактивный таймлайн <span id="count" style="font-weight:normal;font-size:13px;color:#8b98a8"></span></h1>
+  <div id="filters"></div>
+  <div id="hint">Колёсико мыши: масштаб. Перетаскивание: сдвиг. Клик по точке: описание события.</div>
+</header>
+<div id="stage">
+  <canvas id="c"></canvas>
+  <div id="panel">
+    <button id="close">×</button>
+    <div class="meta" id="p-meta"></div>
+    <h2 id="p-title"></h2>
+    <p id="p-summary"></p>
+    <a id="p-link" target="_blank" rel="noopener">Источник</a>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+const M = { left: 230, right: 30, top: 16, bottom: 36 };
+
+let events = [], cats = [], active = new Set(), selected = null;
+let W = 0, H = 0, t = d3.zoomIdentity;
+const x = d3.scaleTime();
+const y = d3.scaleBand().padding(0.08);
+const color = d3.scaleOrdinal(d3.schemeTableau10);
+
+const zoom = d3.zoom().scaleExtent([1, 300]).on("zoom", e => { t = e.transform; draw(); });
+d3.select(canvas).call(zoom);
+
+function layout() {
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  W = rect.width; H = rect.height;
+  canvas.width = W * dpr; canvas.height = H * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  x.range([M.left, W - M.right]);
+  y.range([M.top, H - M.bottom]);
+  zoom.extent([[M.left, 0], [W - M.right, H]])
+      .translateExtent([[M.left, 0], [W - M.right, H]]);
+  draw();
+}
+
+function short(s) { return s.length > 34 ? s.slice(0, 33) + "…" : s; }
+
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+  if (!events.length) return;
+  const zx = t.rescaleX(x);
+  const bw = y.bandwidth();
+  ctx.font = "12px Segoe UI, Arial, sans-serif";
+
+  // полосы категорий
+  for (const c of cats) {
+    const y0 = y(c);
+    ctx.fillStyle = active.has(c) ? "#161b22" : "#10141b";
+    ctx.fillRect(M.left, y0, W - M.left - M.right, bw);
+    ctx.fillStyle = active.has(c) ? color(c) : "#4a5260";
+    ctx.textAlign = "right"; ctx.textBaseline = "middle";
+    ctx.fillText(short(c), M.left - 10, y0 + bw / 2);
+  }
+
+  // ось времени
+  const ticks = zx.ticks(Math.max(2, Math.floor((W - M.left - M.right) / 90)));
+  const fmt = zx.tickFormat();
+  ctx.textAlign = "center"; ctx.textBaseline = "top";
+  for (const tk of ticks) {
+    const px = zx(tk);
+    if (px < M.left || px > W - M.right) continue;
+    ctx.strokeStyle = "#222a35";
+    ctx.beginPath(); ctx.moveTo(px, M.top); ctx.lineTo(px, H - M.bottom); ctx.stroke();
+    ctx.fillStyle = "#8b98a8";
+    ctx.fillText(fmt(tk), px, H - M.bottom + 8);
+  }
+
+  // точки событий
+  ctx.save();
+  ctx.beginPath(); ctx.rect(M.left, 0, W - M.left - M.right, H); ctx.clip();
+  let shown = 0;
+  for (const d of events) {
+    d.px = NaN; d.py = NaN;
+    if (!active.has(d.category)) continue;
+    const px = zx(d.date);
+    if (px < M.left - 10 || px > W - M.right + 10) continue;
+    const py = y(d.category) + bw / 2 + d.jitter * (bw - 10);
+    d.px = px; d.py = py; shown++;
+    ctx.beginPath();
+    ctx.arc(px, py, d === selected ? 7 : 4, 0, 2 * Math.PI);
+    ctx.fillStyle = color(d.category);
+    ctx.globalAlpha = d === selected ? 1 : 0.8;
+    ctx.fill();
+    if (d === selected) { ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.stroke(); ctx.lineWidth = 1; }
+  }
+  ctx.restore();
+  ctx.globalAlpha = 1;
+  document.getElementById("count").textContent = "(на экране событий: " + shown + ")";
+}
+
+function showPanel(d) {
+  document.getElementById("p-meta").textContent =
+    d.date.toLocaleDateString("ru-RU") + " · " + d.category + " · " + d.country;
+  document.getElementById("p-title").textContent = d.title;
+  document.getElementById("p-summary").textContent = d.summary || "";
+  document.getElementById("p-link").href = d.link;
+  document.getElementById("panel").style.display = "block";
+}
+
+canvas.addEventListener("click", e => {
+  const [mx, my] = d3.pointer(e, canvas);
+  let best = null, bd = 100;
+  for (const d of events) {
+    const dx = d.px - mx, dy = d.py - my, dd = dx * dx + dy * dy;
+    if (dd < bd) { bd = dd; best = d; }
+  }
+  if (best) { selected = best; showPanel(best); draw(); }
+});
+
+document.getElementById("close").onclick = () => {
+  document.getElementById("panel").style.display = "none";
+  selected = null; draw();
+};
+
+function buildFilters() {
+  const box = document.getElementById("filters");
+  for (const c of cats) {
+    const label = document.createElement("label");
+    const cb = document.createElement("input");
+    cb.type = "checkbox"; cb.checked = true;
+    cb.onchange = () => { cb.checked ? active.add(c) : active.delete(c); draw(); };
+    const dot = document.createElement("span");
+    dot.className = "dot"; dot.style.background = color(c);
+    label.append(cb, " ", dot, c);
+    box.appendChild(label);
+  }
+}
+
+fetch("/api/events").then(r => r.json()).then(data => {
+  events = data.map(d => ({
+    ...d,
+    date: new Date(d.date + "T00:00:00"),
+    jitter: (((d.id * 9301 + 49297) % 233280) / 233280) - 0.5,
+  }));
+  const counts = d3.rollup(events, v => v.length, d => d.category);
+  cats = Array.from(counts.keys()).sort((a, b) => counts.get(b) - counts.get(a));
+  cats.forEach(c => active.add(c));
+  y.domain(cats);
+  const ext = d3.extent(events, d => d.date);
+  x.domain([d3.timeMonth.offset(ext[0], -6), d3.timeMonth.offset(ext[1], 6)]);
+  buildFilters();
+  layout();
+});
+
+window.addEventListener("resize", layout);
+</script>
+</body>
+</html>
